@@ -1,0 +1,56 @@
+menu "DeepSeek prototype"
+
+    config PROTOTYPE_WIFI_SSID
+        string "Wi-Fi SSID (2.4GHz phone hotspot)"
+        default "change-me"
+        help
+            Phone hotspot must be 2.4GHz; ESP32-S3 cannot see 5GHz-only APs.
+
+    config PROTOTYPE_WIFI_PASSWORD
+        string "Wi-Fi password"
+        default ""
+
+    config PROTOTYPE_WIFI_SCAN_ON_BOOT
+        bool "Scan and print nearby APs before connecting"
+        default y
+        help
+            Prints every SSID the radio can see, with channel and RSSI.
+            Adds ~1-2s to boot; useful when the hotspot is not found.
+
+    config DEEPSEEK_API_KEY
+        string "DeepSeek API key (sk-...)"
+        default ""
+        help
+            Stored in sdkconfig. Do not commit sdkconfig or paste the key into
+            public repositories.
+
+    config DEEPSEEK_API_URL
+        string "Chat completions URL"
+        default "https://api.deepseek.com/chat/completions"
+
+    config DEEPSEEK_MODELS_URL
+        string "Models URL (preflight check)"
+        default "https://api.deepseek.com/models"
+
+    config DEEPSEEK_MODEL
+        string "Model name"
+        default "deepseek-chat"
+
+    config DEEPSEEK_SYSTEM_PROMPT
+        string "System prompt (empty = built-in Chinese default)"
+        default ""
+
+    config DEEPSEEK_MAX_TOKENS
+        int "Max response tokens"
+        default 512
+        range 16 8192
+
+    config DEEPSEEK_TIMEOUT_MS
+        int "HTTP timeout (ms)"
+        default 60000
+
+    config DEEPSEEK_ENABLE_REPL
+        bool "Enable serial REPL (type a prompt, press Enter)"
+        default y
+
+endmenu
