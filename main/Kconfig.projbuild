@@ -53,4 +53,26 @@ menu "DeepSeek prototype"
         bool "Enable serial REPL (type a prompt, press Enter)"
         default y
 
+    config IRODORI_TTS_URL
+        string "LAN TTS URL (POST text as JSON, receive WAV)"
+        default ""
+        help
+            Full URL used by the /tts command. The JSON body has one field,
+            "text". The /play command takes a WAV URL directly via HTTP GET.
+
+    config IRODORI_TIMEOUT_MS
+        int "LAN TTS HTTP timeout (ms)"
+        default 120000
+        range 1000 600000
+
+    config BT_DEVICE_NAME
+        string "Bluetooth name advertised to the headset"
+        default "ESP32-Audio"
+        help
+            The name shown when the headset lists nearby devices.
+
+    config BT_AUTO_AUDIO
+        bool "Open the voice link automatically after HFP connects"
+        default n
+
 endmenu

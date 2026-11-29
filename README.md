@@ -1,104 +1,317 @@
-# ESP32-S3 N16R8 · DeepSeek 联网原型
+# ESP32 · DeepSeek 联网 + 蓝牙耳机原型
 
-第一阶段验证链路：**连手机 2.4GHz 热点 → HTTPS → DeepSeek 对话 → 串口打印回复**。
-没有麦克风、TF 卡、TTS、摄像头参与，先把「联网 + 云端 AI」这条链路单独跑通。
+验证智能穿戴设备的两条核心链路：**Wi-Fi → HTTPS → DeepSeek 对话**，以及
+**经典蓝牙 HFP → 耳机麦克风 / 喇叭**。
+麦克风回环和测试音已经在实物上跑通。固件也支持通过 Wi-Fi 播放局域网 Irodori 服务生成的 WAV，操作见第 4.2 节。
 
-## 目录
+> 想从零理解代码，读 [doc/esp32-bluetooth-guide.md](doc/esp32-bluetooth-guide.md)。
 
-```
-CMakeLists.txt
-partitions.csv          4MB app，给后续 TTS 模型留空间
-sdkconfig.defaults      16MB Flash / Octal PSRAM / 证书包 / 主任务栈
-main/
-  main.c                启动流程：NVS → 硬件信息 → Wi-Fi → preflight → 提问 → REPL
-  wifi_sta.c/.h         STA 连接、断线重连
-  deepseek_client.c/.h  HTTPS + 认证 + 请求/响应解析
-  json_util.c/.h        极简 JSON 读取（不依赖 cJSON / 组件管理器）
-  Kconfig.projbuild     SSID、密码、API Key、模型名等
-```
+## 当前状态
 
-## 1. 配置
+**已在实物板上跑通**（ESP32-D0WD-V3，16 MB Flash，ESP-IDF v6.1.1）：
 
-```sh
-. ~/.espressif/tools/activate_idf_v6.1.1.sh   # EIM 安装的 IDF 用这个，不是 esp-idf/export.sh
-cd ~/Project/MCU/headphone
-idf.py set-target esp32s3
-idf.py menuconfig
-```
-
-在 `DeepSeek prototype` 菜单里填：
-
-| 项 | 说明 |
+| 项目 | 结果 |
 |---|---|
-| Wi-Fi SSID | 手机热点名，**必须 2.4GHz** |
-| Wi-Fi password | 热点密码 |
-| DeepSeek API key | `sk-...` |
-| Model name | 默认 `deepseek-chat`，可改 `deepseek-reasoner` |
+| 芯片 | ESP32-D0WD-V3 (rev v3.1)，无 PSRAM |
+| Wi-Fi 连接 | 2.4 GHz 手机热点，WPA2 |
+| TLS + 鉴权 | `GET /models` → 200 |
+| 对话请求 | `POST /chat/completions` → 200，端到端约 5 秒 |
+| 蓝牙 HFP | SLC 已建立，SCO 语音链路 CVSD 8 kHz |
+| 麦克风上行 | 约 16 KB/s，累计计数正常 |
+| 喇叭下行 | 1 秒测试音、麦克风回环 |
+| 应用体积 | 约 1.47 MB / 4 MB 分区 |
 
-配置保存在 `sdkconfig`（已在 `.gitignore` 中，别提交）。也可以不做 menuconfig，直接改
-`sdkconfig.defaults` 后再 build。
+局域网 WAV 播放待实物联调。云端 ASR、TF 卡、摄像头和 A2DP 音乐仍在计划中。
 
-## 2. 编译烧录
+> 原型阶段 `deepseek_client.c` 直接持有 API Key。接入正式后端后改为设备向后端认证、Key 只存在服务端。
 
-当前用户不在 `dialout` 组，串口是 root:dialout 660，所以要么加组要么用 sudo：
+---
+
+## 1. 硬件与环境
+
+- **开发板**：ESP32（ESP32-D0WD-V3，16 MB Flash，无 PSRAM）
+  - **必须有经典蓝牙**。ESP32-S3 / C3 / C6 只有 BLE，连不了 HFP 耳机。
+- **串口**：`/dev/ttyACM0` 或 `/dev/ttyUSB0`（按实际），115200 8N1
+- **控制台**：UART0（ESP32 上是 GPIO1 TX / GPIO3 RX）
+- **ESP-IDF**：v6.1.1（EIM 安装）
+
+激活环境（每个新终端一次，**不是** `esp-idf/export.sh`）：
 
 ```sh
-sudo usermod -aG dialout $USER    # 之后重新登录一次
+. ~/.espressif/tools/activate_idf_v6.1.1.sh
+```
+
+串口权限（当前用户不在 `dialout` 组时需要）：
+
+```sh
+sudo usermod -aG dialout $USER      # 之后重新登录
 # 或者临时：sudo chmod 666 /dev/ttyUSB0
 ```
 
+---
+
+## 2. 目录结构
+
+```
+.
+├── CMakeLists.txt
+├── partitions.csv              4 MB app 分区，给后续 TTS 模型留空间
+├── sdkconfig.defaults          16 MB Flash / 经典蓝牙 + HFP AG / 证书包 / 主任务栈
+├── sdkconfig                   实际配置（含明文 Key，已 gitignore，勿提交）
+├── doc/
+│   ├── wearable-prototype-handoff.md   整体方案交接文档
+│   └── esp32-bluetooth-guide.md        从零理解本固件（Wi-Fi/蓝牙/音频）
+└── main/
+    ├── main.c                  启动流程 + 串口 REPL
+    ├── bt_headset.c/.h         经典蓝牙 HFP AG、扫描/配对、音频收发
+    ├── wav_player.c/.h         HTTP 获取 WAV、混为单声道、重采样到 HFP
+    ├── wifi_sta.c/.h           STA 连接、开机扫描、指数退避重连
+    ├── deepseek_client.c/.h    HTTPS、Bearer 鉴权、请求/响应解析
+    ├── json_util.c/.h          极简 JSON 读取（不依赖 cJSON）
+    └── Kconfig.projbuild       SSID / 密码 / Key / 蓝牙名 等配置项
+```
+
+启动后初始化 NVS、蓝牙和 Wi-Fi，随后进入串口 REPL。配置了 DeepSeek Key 时，固件会在进入 REPL 前执行鉴权和首问。
+
+---
+
+## 3. 快速开始
+
+### 3.1 配置
+
+```sh
+cd ~/Project/MCU/headphone
+# 目标已经是 esp32，不需要再 set-target
+idf.py menuconfig
+```
+
+进入 **`DeepSeek prototype`** 菜单：
+
+| 配置项 | 默认值 | 说明 |
+|---|---|---|
+| `Wi-Fi SSID` | `change-me` | 手机热点名，**必须 2.4 GHz** |
+| `Wi-Fi password` | 空 | |
+| `Wi-Fi scan on boot` | 开 | 开机打印周围所有 AP，排错用 |
+| `DeepSeek API key` | 空 | 仅用于云端对话，留空可直接使用局域网音频 |
+| `LAN TTS URL` | 空 | `/tts` 使用的完整 POST 地址，按实际服务填写 |
+| `LAN TTS HTTP timeout` | 120000 ms | 等待局域网服务器生成语音或返回数据的超时 |
+| `Chat completions URL` | `https://api.deepseek.com/chat/completions` | |
+| `Model name` | `deepseek-chat` | 可改 `deepseek-reasoner` |
+| `System prompt` | 空 | 留空则用内置中文提示词（要求两句话内回答） |
+| `Max response tokens` | 512 | 回复被截断就调大 |
+| `HTTP timeout` | 60000 ms | |
+| `Enable serial REPL` | 开 | 关掉则只跑一次首问 |
+
+配置写入 `sdkconfig`（**明文**，已在 `.gitignore`）。
+
+### 3.2 编译烧录
+
 ```sh
 idf.py build
-idf.py -p /dev/ttyUSB0 flash monitor
+idf.py -p /dev/ttyACM0 flash monitor   # 按实际串口改
 ```
 
-## 3. 预期输出
+烧录 + 监控一条命令搞定。退出 monitor：**`Ctrl+]`**（`Ctrl+C` 没用，它被转发给板子）。
+
+---
+
+## 4. 交互方式
+
+烧录后等 Wi-Fi 连上、首问回答完，会出现：
 
 ```
-I (312) app: ESP-IDF v6.1.1
-I (322) app: flash: 16384 KB (16 MB)
-I (332) app: PSRAM: 8192 KB total, 8192 KB free
-I (342) app: internal heap: 380 KB free, largest block 110 KB
-I (352) wifi: sta started, connecting to "my-hotspot"
-I (1980) wifi: got ip: 192.168.43.23  mask: 255.255.255.0  gw: 192.168.43.1
-I (1980) wifi: ap: my-hotspot  rssi: -48 dBm  channel: 6
-I (1990) app: model: deepseek-chat
-I (4350) deepseek: POST https://api.deepseek.com/chat/completions -> 200 (content-length 512)
-I (4350) deepseek: tokens: prompt=32 completion=18 total=50
-I (4360) app: A (2380 ms): 我是一个 AI 助手，可以回答问题、帮你处理文字任务。
 === 输入问题后回车发送给 DeepSeek（Ctrl+] 退出 monitor）===
->
+> _
 ```
 
-`>` 后面直接输入问题回车即可，回复会在串口打印。这一步已经可以用来看中文输出是否正常——
-后续接 TTS 时，返回的就是这段文本。
+**直接打字，回车发送**。中文直接输入（终端支持 UTF-8 即可）：
 
-## 4. 验收点
+```
+> 用三句话讲讲 ESP32-S3 的 PSRAM 有什么用
+I (41200) app: Q: 用三句话讲讲 ESP32-S3 的 PSRAM 有什么用
+I (44800) deepseek: tokens: prompt=45 completion=68 total=113
+I (44810) app: A (3610 ms): ESP32-S3 的 PSRAM 是外挂的伪静态内存...
+> _
+```
 
-- [ ] `PSRAM: 8192 KB`（不是 0、不是 4096 → `CONFIG_SPIRAM_MODE_OCT` 没生效）
-- [ ] `flash: 16384 KB`
-- [ ] 获取到 192.168.x.x 的 IP
-- [ ] preflight 返回 200（TLS + 证书 + Key 都对）
-- [ ] 固定问题拿到中文回复，`tokens` 行有数字
-
-## 5. 排错
-
-| 现象 | 原因 / 处理 |
+| 按键 | 作用 |
 |---|---|
-| `PSRAM: not detected` | N16R8 是 **Octal** PSRAM，确认 `CONFIG_SPIRAM_MODE_OCT=y`；部分板子 80MHz 不稳，把 `CONFIG_SPIRAM_SPEED_80M` 改 40M |
-| 一直 `disconnected, reason=201` | 201 = NO_AP_FOUND，热点不是 2.4GHz 或 SSID 不对 |
-| `reason=15` / `4WAY_HANDSHAKE_TIMEOUT` | 密码错；或热点是 WPA3-only，把 `wifi_sta.c` 里 `threshold.authmode` 改成 `WIFI_AUTH_WPA3_PSK` |
-| `reason=204` | 热点连接数满了 |
-| preflight `-1` | DNS 或 TLS 不通：先 `ping api.deepseek.com`；公司/校园网拦截出站时也会这样 |
-| preflight 401/402 | Key 无效 / 余额不足 |
-| 请求卡 60 秒后失败 | 手机热点上行慢或信号差；`menuconfig` 里加大 `DEEPSEEK_TIMEOUT_MS` |
-| 回复被截断 | 调大 `DEEPSEEK_MAX_TOKENS`（默认 512） |
+| 回车 | 发送 |
+| 退格 | 删一个字（中文按整字删除） |
+| `/quit` | 退出 REPL（串口仍在 monitor 里） |
+| `Ctrl+]` | 断开 monitor，释放串口 |
+| `Ctrl+T` `Ctrl+X` | 同上（备用） |
+| `Ctrl+T` `Ctrl+E` | 切换 monitor 回显。**字符显示两遍**时按这个关掉 |
 
-## 6. 下一阶段接什么
+也可以用任意串口工具接 `/dev/ttyUSB0`（115200 8N1），例如 `screen /dev/ttyUSB0 115200`（退出 `Ctrl+A` 然后 `K`）。
 
-- **录音**：INMP441 → I2S → WAV 到 TF 卡（交接文档第 6 节）
-- **TTS**：DeepSeek 返回的这段文本直接喂 ESP-TTS（第 7 节）
-- **ASR**：把 WAV 上传到自己的后端，后端转文字后再调 DeepSeek（第 8 节）
+### 4.1 蓝牙耳机
 
-注意：现在 `deepseek_client.c` 直接把 Key 放在设备里，只适合原型。接后端时改成
-设备向后端认证、由后端持有 Key。
+耳机先进入配对模式，然后：
+
+```
+/bt scan          # 扫描 10 秒，列出编号/地址/名称/RSSI
+/bt pair 1        # 连接第 1 个，自动建立 HFP 控制通道（SLC）
+/bt audio on      # 建立 SCO 语音链路
+/bt tone          # 播 1 秒 440 Hz 测试音
+/bt loopback on   # 对着耳机说话，从耳机里听到自己
+/bt stats         # 看麦克风/播放累计字节
+```
+
+全部命令和原理见 [doc/esp32-bluetooth-guide.md](doc/esp32-bluetooth-guide.md)。
+
+### 4.2 播放 Irodori 生成的 WAV
+
+让 ESP32 和服务器连接同一个可互访的局域网。在串口按第 4.1 节连接耳机，等到出现「语音链路已建立」。如果手头只有生成好的文件，可以把一段语音命名为 `test.wav`，在它所在的目录运行：
+
+```sh
+python3 -m http.server 8000
+```
+
+在 ESP32 串口中输入下面的命令，把 IP 换成服务器的局域网地址。已有 WAV 下载地址时可以直接使用。
+
+```text
+/play http://192.168.1.20:8000/test.wav
+```
+
+`/play` 使用 GET。固件读取 HTTP 200 响应体中的 RIFF/WAVE，支持有明确音频长度的 16 位小端 PCM，单声道或双声道，8–48 kHz。HTTP 可以使用 Content-Length 或分块传输。固件会边读边混音和重采样，按耳机协商的 CVSD 8 kHz 或 mSBC 16 kHz 播放。默认固件启用 CVSD。
+
+如果现有合成接口支持 JSON POST 并直接返回 WAV，可在 `menuconfig → DeepSeek prototype → LAN TTS URL` 填写完整接口地址，重新编译烧录后输入：
+
+```text
+/tts 你好，这是一条来自局域网的语音。
+```
+
+`/tts` 会发送 `Content-Type: application/json` 和请求体 `{"text":"你好，这是一条来自局域网的语音。"}`。如果服务返回 JSON 下载链接，把其中的音频 URL 交给 `/play` 即可。
+
+---
+
+## 5. 预期日志
+
+```
+I (906) app: ESP-IDF v6.1.1
+I (906) app: flash: 16384 KB (16 MB)
+I (906) app: internal heap: 305 KB free, largest block 216 KB
+I (916) app: model: deepseek-chat
+I (1016) wifi:(2.4G)set country: cc=CN schan=1 nchan=13 policy=0
+I (1076) wifi: sta started
+I (3603) wifi: 扫描到 8 个 AP:
+I (3603) wifi:   ch1    -36 dBm  iQOO Z9 Turbo+                WPA2
+I (3603) wifi:   ch6    -54 dBm  5'-AGTCCTGG-3'                WPA2
+I (3643) wifi: connecting to "iQOO Z9 Turbo+"
+I (3993) wifi:connected with iQOO Z9 Turbo+, aid = 2, channel 1, BW20
+I (3993) wifi:security: WPA2-PSK, phy: bgn, rssi: -34, cipher(pairwise:CCMP, group:CCMP)
+I (5523) wifi: got ip: 10.123.0.220  mask: 255.255.255.0  gw: 10.123.0.167
+I (5523) wifi: ap: iQOO Z9 Turbo+  rssi: -36 dBm  channel: 1
+I (10023) app: preflight OK (TLS + auth)
+I (10023) app: Q: 用一句话介绍你自己。
+I (14433) deepseek: POST https://api.deepseek.com/chat/completions -> 200
+I (14743) deepseek: tokens: prompt=28 completion=12 total=40
+I (14753) app: A (4724 ms): 我是简洁的语音助手，随时为你快速解答问题。
+```
+
+### 验收点
+
+- [ ] `flash: 16384 KB`
+- [ ] 扫描列表里出现目标 SSID
+- [ ] 拿到 IP，`rssi` 优于 -70 dBm
+- [ ] `preflight OK (TLS + auth)`
+- [ ] 中文回答完整，`tokens` 行有数字
+- [ ] `/bt audio on` 后出现 `语音链路已建立 (CVSD 8 kHz, 帧 120 字节)`
+
+---
+
+## 6. 排错
+
+### Wi-Fi
+
+日志里的 reason 码已经翻译成中文，先看括号里的说明。
+
+| reason | 含义 | 处理 |
+|---|---|---|
+| **201** NO_AP_FOUND | 射频扫不到这个 SSID | 见下方「201 专项」 |
+| 15 / 4WAY_HANDSHAKE_TIMEOUT | 密码错，或热点是 WPA3-only | 改密码；或把 [wifi_sta.c](main/wifi_sta.c) 里 `threshold.authmode` 改成 `WIFI_AUTH_WPA3_PSK` |
+| 202 AUTH_FAIL | 密码错 | |
+| 204 | 热点已连满设备 | 踢掉别的设备 |
+| 200 BEACON_TIMEOUT | 信号太弱或热点关了 | 靠近手机 |
+
+**201 专项**（本项目实际踩过的坑，最初 SSID 是配对的，纯粹扫不到）：
+
+1. **热点是 5 GHz** —— 最常见。ESP32-S3 只有 2.4 GHz，5 GHz 的 AP 在它眼里等于不存在，所以是 201 而不是密码错。手机：`设置 → 个人热点 → 热点配置 → AP 频段 → 2.4GHz`。
+2. **热点当时关着** —— 安卓长时间无设备连接会自动关闭。
+3. **信道 12/13** —— 固件已调用 `esp_wifi_set_country_code("CN", true)`，否则默认 `"01"`（world safe mode）只扫 1–11 信道。
+4. **SSID 与手机显示不一致** —— 前后空格、全角/半角。
+
+开机扫描会打印每个 AP 的信道、信号、加密方式；如果没找到目标 SSID 会额外警告一行，直接对照即可。
+
+断线后固件**无限重连**，退避 2/4/8/16/32 秒。改完手机热点后板子会自己连上，不需要重启或重烧。
+
+### HTTPS / API
+
+| 现象 | 原因 |
+|---|---|
+| `preflight failed: DNS/TLS 不通`（status = -1） | DNS 或 TLS 失败。手机热点可能没给外网；校园网/公司网可能拦截出站 |
+| `preflight http 401` | API Key 无效 |
+| `preflight http 402` | 余额不足 |
+| `api error (http xxx): ...` | 服务端返回的 `error.message`，会原样打印 |
+| 请求卡 60 秒 | 热点上行慢。`menuconfig` 加大 `HTTP timeout` |
+| 回复被截断 | 调大 `Max response tokens` |
+
+### 其它
+
+| 现象 | 处理 |
+|---|---|
+| `Permission denied: '/dev/ttyUSB0'` | 加 `dialout` 组或 `chmod 666` |
+| monitor 退不出来 | `Ctrl+]`，不是 `Ctrl+C` |
+| `Failed to connect to ESP32` | 按住 BOOT → 点一下 RST → 松开 BOOT，再烧 |
+| `E BT_APPL: bta_dm_pm_btm_status hci_status=36` | 无害：协议栈切 sniff 省电被耳机超时拒绝，链路留在 active，不影响音频 |
+| `W BT_BTM: BTM Remote does not support 3-EDR eSCO` | 耳机只支持 2-EV3，协议栈自动降级，正常 |
+| `未知 AT: +VDBTY / +XAPL` | 耳机厂商私有 AT，已回空响应，正常 |
+
+---
+
+## 7. 实现说明
+
+几个不那么显然的决定：
+
+**没用 cJSON。** IDF 6.1.1 已把 `json` 组件移出 `components/`，用组件管理器拉 `espressif/cjson` 会让构建依赖网络。`json_util.c` 只做「按 key 找值 + 解码 JSON 字符串」，支持 `\uXXXX`、surrogate pair、字符串内伪 key 的跳过，够解析 OpenAI 兼容的响应，且离线可编译。
+
+**preflight 先跑 `GET /models`。** 把 DNS、TLS、证书、鉴权四件事和「模型回答得好不好」分开。返回 `-1` 是网络层，`401/402` 是 Key，`200` 才继续花 token 发对话。
+
+**REPL 直接读 UART0，不走 `stdin`。** IDF 6 的 stdio 层在无数据时 `fgets(stdin)` 会立即返回 EOF，导致 REPL 一进去就退出（本项目实际遇到过）。现在用 `uart_read_bytes` 阻塞读，带回显和按 UTF-8 整字删除的退格。
+
+**关掉 Wi-Fi modem sleep**（`WIFI_PS_NONE`），TLS 握手明显更快。
+
+**主任务栈 16 KB。** mbedTLS 握手在默认 3.5 KB 栈上会溢出。
+
+---
+
+## 8. 资源占用
+
+| 项目 | 值 |
+|---|---|
+| Flash 分区 | `nvs` 24 KB @0x9000 / `phy_init` 4 KB @0xf000 / `factory` 4 MB @0x10000 |
+| 应用体积 | 约 1.47 MB |
+| 运行内存 | 内部堆空闲约 200–300 KB，无 PSRAM |
+| 启动到拿到 IP | 约 5–6 秒（含 2–3 秒 AP 扫描） |
+| 单次对话 | 4–5 秒（deepseek-chat，短回答） |
+| 蓝牙语音 | CVSD 8 kHz，每 7.5 ms 一帧 120 字节，约 16 KB/s |
+
+后续接 ESP-TTS 需要约 2.2 MB Flash + 20 KB RAM，当前 4 MB app 分区放得下；若要 OTA 需重新规划分区。
+
+---
+
+## 9. 下一步
+
+| 阶段 | 内容 | 涉及模块 |
+|---|---|---|
+| 1 | 用 Irodori 服务联调 WAV 播放，验证耳机听感 | `wav_player`、`bt_headset` |
+| 2 | ASR：耳机麦克风 PCM 上传语音识别服务，接上 DeepSeek | `esp_http_client` |
+| 3 | 按键状态机：按下说话 → 松开上传 → 播报 | GPIO |
+| 4 | 录音：把麦克风 PCM 存成 WAV 到 TF 卡 | `fatfs`、`sdmmc` |
+| 5 | A2DP Source：放音乐而不是通话 | `bt` |
+
+完整方案、硬件选型、无线耳机限制见 [doc/wearable-prototype-handoff.md](doc/wearable-prototype-handoff.md)。
+从零理解本固件见 [doc/esp32-bluetooth-guide.md](doc/esp32-bluetooth-guide.md)。
+
+主要待解决的外部依赖：TF 卡模块、开发板完整引脚图。耳机已经同时提供麦克风和扬声器，不再需要外接 INMP441 / MAX98357A。

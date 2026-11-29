@@ -1,7 +1,43 @@
 #include "json_util.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+char *json_escape(const char *s)
+{
+    if (s == NULL) {
+        s = "";
+    }
+
+    size_t n = strlen(s);
+    char *out = malloc(n * 6 + 1);
+    if (out == NULL) {
+        return NULL;
+    }
+
+    char *p = out;
+    for (const unsigned char *q = (const unsigned char *)s; *q != '\0'; q++) {
+        switch (*q) {
+        case '"':  *p++ = '\\'; *p++ = '"';  break;
+        case '\\': *p++ = '\\'; *p++ = '\\'; break;
+        case '\n': *p++ = '\\'; *p++ = 'n';  break;
+        case '\r': *p++ = '\\'; *p++ = 'r';  break;
+        case '\t': *p++ = '\\'; *p++ = 't';  break;
+        case '\b': *p++ = '\\'; *p++ = 'b';  break;
+        case '\f': *p++ = '\\'; *p++ = 'f';  break;
+        default:
+            if (*q < 0x20) {
+                p += sprintf(p, "\\u%04x", *q);
+            } else {
+                *p++ = (char)*q;
+            }
+            break;
+        }
+    }
+    *p = '\0';
+    return out;
+}
 
 static const char *skip_ws(const char *p)
 {

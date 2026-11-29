@@ -22,45 +22,6 @@ static const char *TAG = "deepseek";
 #define MAX_RESPONSE_BYTES  (256 * 1024)
 #define READ_CHUNK          1024
 
-/* ------------------------------------------------------------------ */
-/* JSON string escaping                                                */
-/* ------------------------------------------------------------------ */
-
-static char *json_escape(const char *s)
-{
-    if (s == NULL) {
-        s = "";
-    }
-
-    size_t n = strlen(s);
-    char *out = malloc(n * 6 + 1);
-    if (out == NULL) {
-        return NULL;
-    }
-
-    char *p = out;
-    for (const unsigned char *q = (const unsigned char *)s; *q != '\0'; q++) {
-        switch (*q) {
-        case '"':  *p++ = '\\'; *p++ = '"';  break;
-        case '\\': *p++ = '\\'; *p++ = '\\'; break;
-        case '\n': *p++ = '\\'; *p++ = 'n';  break;
-        case '\r': *p++ = '\\'; *p++ = 'r';  break;
-        case '\t': *p++ = '\\'; *p++ = 't';  break;
-        case '\b': *p++ = '\\'; *p++ = 'b';  break;
-        case '\f': *p++ = '\\'; *p++ = 'f';  break;
-        default:
-            if (*q < 0x20) {
-                p += sprintf(p, "\\u%04x", *q);
-            } else {
-                *p++ = (char)*q;
-            }
-            break;
-        }
-    }
-    *p = '\0';
-    return out;
-}
-
 static char *build_request_body(const char *user_text)
 {
     const char *system_prompt = (strlen(CONFIG_DEEPSEEK_SYSTEM_PROMPT) > 0)

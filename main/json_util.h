@@ -8,11 +8,14 @@ extern "C" {
 #endif
 
 /**
- * Minimal, read-only JSON helpers. Just enough for the DeepSeek response
+ * Minimal JSON helpers. Just enough for the DeepSeek response
  * shape: {"choices":[{"message":{"content":"..."}}],"usage":{...}}
  *
  * Not a general-purpose parser: no escaped keys, no duplicate-key handling.
  */
+
+/** Escape UTF-8 text for a JSON string. Caller frees the returned buffer. */
+char *json_escape(const char *s);
 
 /** Find "key" among the direct members of the object at `obj` ('{').
  *  Returns a pointer to the first byte of that member's value, or NULL. */

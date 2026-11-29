@@ -1,15 +1,28 @@
-# ---- Target ----
-CONFIG_IDF_TARGET="esp32s3"
+# ---- Target: original ESP32 (classic BT required for HFP) ----
+CONFIG_IDF_TARGET="esp32"
 
-# ---- 16MB flash / 8MB octal PSRAM (N16R8) ----
+# ---- 16MB flash ----
 CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
-CONFIG_SPIRAM=y
-CONFIG_SPIRAM_MODE_OCT=y
-CONFIG_SPIRAM_SPEED_80M=y
+
+# ---- PSRAM off by default: a plain WROOM has none, and boot would fail.
+#      Turn it on only if the module is a WROVER. ----
+# CONFIG_SPIRAM is not set
 
 # ---- Custom partition table (4MB app, room for TTS model later) ----
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+
+# ---- Classic Bluetooth + HFP AG (ESP32 acts as the phone) ----
+CONFIG_BT_ENABLED=y
+CONFIG_BT_BLUEDROID_ENABLED=y
+CONFIG_BT_CLASSIC_ENABLED=y
+CONFIG_BTDM_CTRL_MODE_BR_EDR_ONLY=y
+CONFIG_BTDM_CTRL_BR_EDR_MAX_SYNC_CONN=1
+CONFIG_BT_SSP_ENABLED=y
+CONFIG_BT_HFP_ENABLE=y
+CONFIG_BT_HFP_AG_ENABLE=y
+CONFIG_BT_HFP_AUDIO_DATA_PATH_HCI=y
+# CONFIG_BT_HFP_WBS_ENABLE is not set
 
 # ---- TLS / HTTPS ----
 CONFIG_ESP_HTTP_CLIENT_ENABLE_HTTPS=y

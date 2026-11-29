@@ -16,10 +16,8 @@
 static const char *TAG = "wifi";
 
 #define BIT_CONNECTED   BIT0
-#define BIT_FAILED      BIT1
 
 static EventGroupHandle_t s_events;
-static volatile bool s_connected;
 static int s_retry;
 
 static const char *reason_str(uint8_t reason)
@@ -131,7 +129,6 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
 
         case WIFI_EVENT_STA_DISCONNECTED: {
             wifi_event_sta_disconnected_t *d = (wifi_event_sta_disconnected_t *)data;
-            s_connected = false;
             if (s_events) {
                 xEventGroupClearBits(s_events, BIT_CONNECTED);
             }
@@ -153,7 +150,6 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
         ESP_LOGI(TAG, "got ip: " IPSTR "  mask: " IPSTR "  gw: " IPSTR,
                  IP2STR(&e->ip_info.ip), IP2STR(&e->ip_info.netmask), IP2STR(&e->ip_info.gw));
         s_retry = 0;
-        s_connected = true;
         if (s_events) {
             xEventGroupSetBits(s_events, BIT_CONNECTED);
         }
@@ -221,18 +217,7 @@ esp_err_t wifi_sta_connect(uint32_t timeout_ms)
         return ESP_ERR_INVALID_STATE;
     }
 
-    EventBits_t bits = xEventGroupWaitBits(s_events, BIT_CONNECTED | BIT_FAILED,
+    EventBits_t bits = xEventGroupWaitBits(s_events, BIT_CONNECTED,
                                            pdFALSE, pdFALSE, pdMS_TO_TICKS(timeout_ms));
-    if (bits & BIT_CONNECTED) {
-        return ESP_OK;
-    }
-    if (bits & BIT_FAILED) {
-        return ESP_FAIL;
-    }
-    return ESP_ERR_TIMEOUT;
-}
-
-bool wifi_sta_is_connected(void)
-{
-    return s_connected;
+    return (bits & BIT_CONNECTED) ? ESP_OK : ESP_ERR_TIMEOUT;
 }
