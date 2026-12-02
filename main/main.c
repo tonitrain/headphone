@@ -15,6 +15,7 @@
 
 #include "driver/uart.h"
 
+#include "asr_client.h"
 #include "deepseek_client.h"
 #include "bt_headset.h"
 #include "wav_player.h"
@@ -145,6 +146,17 @@ static int read_line(char *buf, int max_len)
     return len;
 }
 
+static bool recording_stop_key(void)
+{
+    uint8_t key;
+    while (uart_read_bytes(UART_NUM_0, &key, 1, 0) > 0) {
+        if (key == ' ') {
+            return true;
+        }
+    }
+    return false;
+}
+
 static void print_bt_devices(void)
 {
     int n = bt_headset_device_count();
@@ -185,6 +197,7 @@ static bool handle_slash_command(const char *line)
                "  /bt stats      音频收发字节数\n"
                "  /play URL      从局域网获取 WAV 并播放\n"
                "  /tts 文本      向已配置的 TTS 接口提交文字并播放返回的 WAV\n"
+               "  /asr [URL]     录制耳机语音，按空格结束并显示转写文字\n"
                "  /wifi off      关闭 Wi-Fi（排查蓝牙链路冲突用）\n"
                "  /wifi on       重新打开 Wi-Fi\n"
                "  /quit          退出\n"
@@ -216,6 +229,18 @@ static bool handle_slash_command(const char *line)
     if (strcmp(line, "/wifi on") == 0) {
         esp_wifi_start();
         printf("Wi-Fi 正在重新启动（会自动重连热点）\n");
+        return true;
+    }
+
+    if (strcmp(line, "/asr") == 0 || strncmp(line, "/asr ", 5) == 0) {
+        const char *url = line + 4;
+        while (*url == ' ') {
+            url++;
+        }
+        esp_err_t err = asr_transcribe(*url ? url : CONFIG_LAN_ASR_URL, recording_stop_key);
+        if (err != ESP_OK) {
+            printf("识别失败: %s\n", esp_err_to_name(err));
+        }
         return true;
     }
 
@@ -355,7 +380,7 @@ static void repl_loop(void)
 
     printf("\n=== 输入问题后回车发送给 DeepSeek（Ctrl+] 退出 monitor）===\n");
     printf("=== 蓝牙：/bt scan | /bt pair N | /bt audio on | /bt tone | /bt loopback on ===\n");
-    printf("=== 局域网语音：/play WAV地址 | /tts 文本 ===\n");
+    printf("=== 局域网语音：/asr [识别地址] | /play WAV地址 | /tts 文本 ===\n");
     fflush(stdout);
 
     for (;;) {

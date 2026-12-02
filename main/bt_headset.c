@@ -2,7 +2,9 @@
 
 #include <inttypes.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/param.h>
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
@@ -26,6 +28,7 @@ static const char *TAG = "bt";
 #define TX_TICK_US    4000   /* pump period, like the official example's 4 ms */
 #define TX_FRAME_MAX  240    /* mSBC is 240 bytes per 7.5 ms frame */
 #define TX_STALL_TIMEOUT_US 2000000
+#define MIC_BUFFER_BYTES 8192
 
 typedef struct {
     esp_bd_addr_t bda;
@@ -64,6 +67,18 @@ static int64_t s_next_frame_us;
 static esp_timer_handle_t s_tx_timer;
 static SemaphoreHandle_t s_tx_sem;
 static TaskHandle_t s_tx_task;
+
+/* Single producer (HFP callback), single consumer (ASR request). The lock
+ * only covers pointer/index updates and short copies, never Wi-Fi or malloc. */
+typedef struct {
+    uint8_t data[MIC_BUFFER_BYTES];
+    size_t head;
+    size_t used;
+    bool recording;
+    esp_err_t error;
+} mic_buffer_t;
+static portMUX_TYPE s_mic_mux = portMUX_INITIALIZER_UNLOCKED;
+static mic_buffer_t *s_mic;
 
 #define BIT_DISC_DONE BIT0
 
@@ -110,6 +125,21 @@ static void dev_add(const uint8_t *bda)
 static void audio_in_cb(const uint8_t *buf, uint32_t len)
 {
     s_rx_bytes += len;
+
+    portENTER_CRITICAL(&s_mic_mux);
+    if (s_mic && s_mic->recording) {
+        if (len > MIC_BUFFER_BYTES - s_mic->used || (len & 1)) {
+            s_mic->error = ESP_ERR_INVALID_SIZE;
+            s_mic->recording = false;
+        } else if (len) {
+            size_t tail = (s_mic->head + s_mic->used) % MIC_BUFFER_BYTES;
+            size_t first = MIN(len, MIC_BUFFER_BYTES - tail);
+            memcpy(s_mic->data + tail, buf, first);
+            memcpy(s_mic->data, buf + first, len - first);
+            s_mic->used += len;
+        }
+    }
+    portEXIT_CRITICAL(&s_mic_mux);
 
     int64_t now = esp_timer_get_time();
     if (now - s_last_stat_us > 3000000) {
@@ -268,6 +298,12 @@ static void tx_stop(void)
     xSemaphoreTake(s_lock, portMAX_DELAY);
     s_tx_active = false;
     s_audio = false;
+    portENTER_CRITICAL(&s_mic_mux);
+    if (s_mic && s_mic->recording) {
+        s_mic->recording = false;
+        s_mic->error = ESP_ERR_INVALID_STATE;
+    }
+    portEXIT_CRITICAL(&s_mic_mux);
     s_stream_active = false;
     s_tone_frames = 0;
     discard_queued_pcm();
@@ -752,6 +788,72 @@ esp_err_t bt_headset_audio_close(void)
         return ESP_ERR_INVALID_STATE;
     }
     return esp_hf_ag_audio_disconnect(s_peer);
+}
+
+unsigned bt_headset_mic_rate(void)
+{
+    if (!s_inited) {
+        return 0;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    unsigned rate = s_audio ? s_sample_rate : 0;
+    xSemaphoreGive(s_lock);
+    return rate;
+}
+
+esp_err_t bt_headset_mic_begin(unsigned rate)
+{
+    if (!s_inited) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    mic_buffer_t *mic = calloc(1, sizeof(*mic));
+    if (!mic) {
+        return ESP_ERR_NO_MEM;
+    }
+    mic->recording = true;
+    /* Serialize with tx_stop and codec negotiation while attaching. */
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    portENTER_CRITICAL(&s_mic_mux);
+    bool ready = s_audio && rate == s_sample_rate && !s_mic;
+    if (ready) {
+        s_mic = mic;
+    }
+    portEXIT_CRITICAL(&s_mic_mux);
+    xSemaphoreGive(s_lock);
+    if (!ready) {
+        free(mic);
+        return ESP_ERR_INVALID_STATE;
+    }
+    return ESP_OK;
+}
+
+esp_err_t bt_headset_mic_read(uint8_t *buf, size_t capacity, size_t *n, bool finish)
+{
+    *n = 0;
+    portENTER_CRITICAL(&s_mic_mux);
+    esp_err_t err = s_mic ? s_mic->error : ESP_ERR_INVALID_STATE;
+    if (err == ESP_OK) {
+        if (finish) {
+            s_mic->recording = false;
+        }
+        *n = MIN(capacity, s_mic->used);
+        size_t first = MIN(*n, MIC_BUFFER_BYTES - s_mic->head);
+        memcpy(buf, s_mic->data + s_mic->head, first);
+        memcpy(buf + first, s_mic->data, *n - first);
+        s_mic->head = (s_mic->head + *n) % MIC_BUFFER_BYTES;
+        s_mic->used -= *n;
+    }
+    portEXIT_CRITICAL(&s_mic_mux);
+    return err;
+}
+
+void bt_headset_mic_end(void)
+{
+    portENTER_CRITICAL(&s_mic_mux);
+    mic_buffer_t *mic = s_mic;
+    s_mic = NULL;
+    portEXIT_CRITICAL(&s_mic_mux);
+    free(mic);
 }
 
 size_t bt_headset_play_pcm(const int16_t *pcm, size_t samples)

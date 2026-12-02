@@ -21,7 +21,7 @@
 | 喇叭下行 | 1 秒测试音、麦克风回环 |
 | 应用体积 | 约 1.47 MB / 4 MB 分区 |
 
-局域网 WAV 播放待实物联调。云端 ASR、TF 卡、摄像头和 A2DP 音乐仍在计划中。
+固件支持局域网 WAV 播放和中文语音识别，两项都待耳机实物联调。TF 卡、摄像头和 A2DP 音乐仍在计划中。
 
 > 原型阶段 `deepseek_client.c` 直接持有 API Key。接入正式后端后改为设备向后端认证、Key 只存在服务端。
 
@@ -58,12 +58,14 @@ sudo usermod -aG dialout $USER      # 之后重新登录
 ├── partitions.csv              4 MB app 分区，给后续 TTS 模型留空间
 ├── sdkconfig.defaults          16 MB Flash / 经典蓝牙 + HFP AG / 证书包 / 主任务栈
 ├── sdkconfig                   实际配置（含明文 Key，已 gitignore，勿提交）
+├── server/asr_server.py         局域网中文转写服务
 ├── doc/
 │   ├── wearable-prototype-handoff.md   整体方案交接文档
 │   └── esp32-bluetooth-guide.md        从零理解本固件（Wi-Fi/蓝牙/音频）
 └── main/
     ├── main.c                  启动流程 + 串口 REPL
     ├── bt_headset.c/.h         经典蓝牙 HFP AG、扫描/配对、音频收发
+    ├── asr_client.c/.h         录制耳机麦克风、分块上传、打印识别结果
     ├── wav_player.c/.h         HTTP 获取 WAV、混为单声道、重采样到 HFP
     ├── wifi_sta.c/.h           STA 连接、开机扫描、指数退避重连
     ├── deepseek_client.c/.h    HTTPS、Bearer 鉴权、请求/响应解析
@@ -95,6 +97,7 @@ idf.py menuconfig
 | `DeepSeek API key` | 空 | 仅用于云端对话，留空可直接使用局域网音频 |
 | `LAN TTS URL` | 空 | `/tts` 使用的完整 POST 地址，按实际服务填写 |
 | `LAN TTS HTTP timeout` | 120000 ms | 等待局域网服务器生成语音或返回数据的超时 |
+| `LAN ASR URL` | 空 | `/asr` 的默认地址，也可在串口临时指定 |
 | `Chat completions URL` | `https://api.deepseek.com/chat/completions` | |
 | `Model name` | `deepseek-chat` | 可改 `deepseek-reasoner` |
 | `System prompt` | 空 | 留空则用内置中文提示词（要求两句话内回答） |
@@ -183,6 +186,28 @@ python3 -m http.server 8000
 ```
 
 `/tts` 会发送 `Content-Type: application/json` 和请求体 `{"text":"你好，这是一条来自局域网的语音。"}`。如果服务返回 JSON 下载链接，把其中的音频 URL 交给 `/play` 即可。
+
+### 4.3 把耳机麦克风的中文语音转成文字
+
+在运行 Irodori 的电脑或同一局域网内的另一台 Linux 主机上，从工程根目录启动 ASR 服务。以下命令使用 Python 3.10+ 和 CPU：
+
+```sh
+python3 -m venv ~/.venvs/headphone-asr
+~/.venvs/headphone-asr/bin/pip install -r server/requirements.txt
+~/.venvs/headphone-asr/bin/python server/asr_server.py
+```
+
+首次启动会下载 faster-whisper 的多语种 `base` 模型。离线主机可用 `--model /本地模型目录` 指定已下载的 CTranslate2 格式模型。服务默认监听 `0.0.0.0:8001`，看到 Uvicorn 的启动日志后即可使用。
+
+烧录固件并连接耳机，执行 `/bt audio on`，等串口显示「语音链路已建立」。然后输入以下命令，把地址换成 ASR 主机的局域网 IP：
+
+```text
+/asr http://192.168.1.20:8001/asr
+```
+
+看到「开始说话」后对着耳机讲话。**按一次空格**结束录音，串口随后打印「识别结果」。每次最长 30 秒，到时自动提交。下一句可再次执行同一命令；在 menuconfig 填好 `LAN ASR URL` 并烧录后，直接输入 `/asr` 即可。局域网转写可将 DeepSeek Key 留空。
+
+ESP32 在录音期间通过 HTTP 分块 POST 上传 16 位单声道小端 PCM，用 `X-Sample-Rate` 标注实际采样率（8000 或 16000）。服务端重采样、检测语音并返回 `{"text":"…"}`。板上只为麦克风保留 8 KB 环形缓冲；耳机断开或上传跟不上导致缓冲溢出时，串口会报错，恢复连接后可重新录制。
 
 ---
 
@@ -306,7 +331,7 @@ I (14753) app: A (4724 ms): 我是简洁的语音助手，随时为你快速解�
 | 阶段 | 内容 | 涉及模块 |
 |---|---|---|
 | 1 | 用 Irodori 服务联调 WAV 播放，验证耳机听感 | `wav_player`、`bt_headset` |
-| 2 | ASR：耳机麦克风 PCM 上传语音识别服务，接上 DeepSeek | `esp_http_client` |
+| 2 | 联调耳机麦克风的中文识别效果，后续接入 DeepSeek | `asr_client`、`asr_server.py` |
 | 3 | 按键状态机：按下说话 → 松开上传 → 播报 | GPIO |
 | 4 | 录音：把麦克风 PCM 存成 WAV 到 TF 卡 | `fatfs`、`sdmmc` |
 | 5 | A2DP Source：放音乐而不是通话 | `bt` |

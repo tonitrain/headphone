@@ -482,6 +482,7 @@ I (xxx) app: A (xxxx ms): ...
 | `/bt stats` | 只看字节数 | 麦克风/播放累计字节 |
 | `/play URL` | 从局域网 GET 一段 WAV | 已建立语音链路的耳机播放该文件 |
 | `/tts 文本` | 向配置的 LAN TTS URL 提交 JSON | 耳机播放接口返回的 WAV |
+| `/asr [URL]` | 录制耳机麦克风并分块上传至局域网 | 按空格结束，串口显示识别文字 |
 | `/wifi off` | 关闭 Wi-Fi | 蓝牙独占射频，排查干扰用 |
 | `/wifi on` | 重新打开 Wi-Fi | 自动重连热点 |
 | `/quit` | 退出 REPL | 程序继续运行，不再读串口 |

@@ -46,6 +46,14 @@ esp_err_t bt_headset_connect_bonded(void);
 esp_err_t bt_headset_audio_open(void);
 esp_err_t bt_headset_audio_close(void);
 
+/** One foreground mic consumer. Check the rate before opening HTTP, then
+ *  begin at that same rate after connect. read() never blocks. Set finish
+ *  to freeze capture and drain until n == 0. End releases the buffer. */
+unsigned bt_headset_mic_rate(void);
+esp_err_t bt_headset_mic_begin(unsigned rate);
+esp_err_t bt_headset_mic_read(uint8_t *buf, size_t capacity, size_t *n, bool finish);
+void bt_headset_mic_end(void);
+
 /** Queue mono int16 PCM for playback. Returns samples accepted. */
 size_t bt_headset_play_pcm(const int16_t *pcm, size_t samples);
 

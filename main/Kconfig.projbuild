@@ -65,6 +65,13 @@ menu "DeepSeek prototype"
         default 120000
         range 1000 600000
 
+    config LAN_ASR_URL
+        string "LAN ASR URL (headset microphone transcription)"
+        default ""
+        help
+            Full endpoint for /asr, for example http://192.168.1.20:8001/asr.
+            An address supplied on the serial command line overrides this.
+
     config BT_DEVICE_NAME
         string "Bluetooth name advertised to the headset"
         default "ESP32-Audio"
